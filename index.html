@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="description" content="Lens Pro Vision — Mobile browser camera with always-on zoom, manual photography controls, 3D world-anchored measurements, MediaPipe 21-point hand tracking, and 3D spatial object placement with LiDAR AR support." />
+  <title>Lens Pro Vision — Camera, Measure, Hands &amp; Spatial 3D</title>
+  <link rel="stylesheet" href="/public/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header>
+      <div class="brand">
+        <div class="brand-row">
+          <span id="statusDot" class="status-dot"></span>
+          <h1>Lens Pro Vision</h1>
+        </div>
+        <p id="statusSubtitle" class="subtitle">Pro Camera · 3D AR Measure · Hand Tracking · Spatial 3D</p>
+      </div>
+      <div class="header-actions">
+        <button id="btnResetAuto" type="button" title="Reset camera controls to Auto">Auto</button>
+        <button id="btnTorch" type="button" class="hidden" aria-label="Toggle torch">Torch</button>
+        <button id="btnOptions" type="button" aria-expanded="false">Tools</button>
+        <button id="btnGalleryJump" type="button">
+          Gallery <span id="galleryCount" class="badge">0</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 4-Mode Primary Switcher -->
+    <nav class="mode-tabs" role="tablist" aria-label="Vision modes">
+      <button type="button" class="mode-tab active" data-mode="camera" role="tab" aria-selected="true">Pro Camera</button>
+      <button type="button" class="mode-tab" data-mode="measure" role="tab" aria-selected="false">Measure</button>
+      <button type="button" class="mode-tab" data-mode="hands" role="tab" aria-selected="false">Hands</button>
+      <button type="button" class="mode-tab" data-mode="spatial" role="tab" aria-selected="false">Spatial 3D</button>
+    </nav>
+
+    <!-- Collapsible Pro Assist & Format Drawer -->
+    <section id="optionsPanel" class="card options-panel hidden" aria-label="Camera tools and settings">
+      <div class="opt-group">
+        <span class="group-title">Aspect Ratio</span>
+        <div class="seg-grid">
+          <button type="button" class="aspect-btn active" data-aspect="4/3">4:3</button>
+          <button type="button" class="aspect-btn" data-aspect="1/1">1:1</button>
+          <button type="button" class="aspect-btn" data-aspect="16/9">16:9</button>
+        </div>
+      </div>
+
+      <div class="opt-group">
+        <span class="group-title">Composition Grid</span>
+        <div class="seg-grid four">
+          <button type="button" class="grid-btn" data-grid="off">Off</button>
+          <button type="button" class="grid-btn active" data-grid="thirds">3×3</button>
+          <button type="button" class="grid-btn" data-grid="phi">Phi</button>
+          <button type="button" class="grid-btn" data-grid="cross">Cross</button>
+        </div>
+      </div>
+
+      <div class="opt-group">
+        <span class="group-title">Pro HUD Overlays</span>
+        <div class="seg-grid four">
+          <button id="btnHistogram" type="button" class="active">Hist</button>
+          <button id="btnZebras" type="button">Zebra</button>
+          <button id="btnPeaking" type="button">Peak</button>
+          <button id="btnLevel" type="button">Level</button>
+        </div>
+      </div>
+
+      <div class="opt-group">
+        <span class="group-title">Capture Format &amp; AEB</span>
+        <div class="seg-grid">
+          <button type="button" class="fmt-btn active" data-fmt="jpeg">JPEG</button>
+          <button type="button" class="fmt-btn" data-fmt="png">PNG</button>
+          <button id="btnAeb" type="button" title="Auto Exposure Bracketing (-1, 0, +1 EV)">AEB Off</button>
+        </div>
+      </div>
+
+      <div class="opt-group">
+        <span class="group-title">Self-Timer</span>
+        <div class="seg-grid">
+          <button type="button" class="timer-btn active" data-timer="0">Off</button>
+          <button type="button" class="timer-btn" data-timer="3">3s</button>
+          <button type="button" class="timer-btn" data-timer="10">10s</button>
+        </div>
+      </div>
+
+      <div class="opt-group">
+        <span class="group-title">Orientation</span>
+        <div class="seg-grid two">
+          <button id="btnMirror" type="button">Mirror: Off</button>
+          <button id="btnResetFocus" type="button">Center AF</button>
+        </div>
+      </div>
+
+      <div id="deviceRow" class="full-span device-row hidden">
+        <label for="cameraSelect" class="group-title" style="margin:0;">Camera Lens</label>
+        <select id="cameraSelect"></select>
+      </div>
+
+      <div class="full-span">
+        <span class="group-title" style="margin-bottom:2px;">Detected Sensor Controls (<span class="tag-hw">HW</span> hardware · <span class="tag-sim">Sim</span> computational)</span>
+        <div id="capGrid" class="cap-grid"></div>
+      </div>
+    </section>
+
+    <!-- Main Viewfinder & Mode Controls Card -->
+    <main class="card">
+      <div id="stage" class="stage">
+        <video id="videoEl" autoplay playsinline muted class="hidden"></video>
+        <img id="fallbackImg" alt="Loaded photo preview" class="hidden" />
+
+        <div id="wbTintLayer" class="wb-tint-layer"></div>
+        <div id="dofBlurLayer" class="dof-blur-layer"></div>
+        <canvas id="assistCanvas" class="assist-canvas hidden"></canvas>
+
+        <!-- Three.js 3D World Layer (Shared by Spatial 3D & 3D World-Anchored Measure) -->
+        <canvas id="spatialCanvas" class="spatial-canvas hidden"></canvas>
+
+        <!-- 2D Retina Vision Overlay Layer (Hand Skeleton, Air Trails, 3D-Projected Measure Badges) -->
+        <canvas id="visionCanvas" class="vision-canvas hidden"></canvas>
+
+        <!-- Composition Grids -->
+        <div id="gridThirds" class="grid-overlay hidden">
+          <span class="grid-h1"></span><span class="grid-h2"></span>
+          <span class="grid-v1"></span><span class="grid-v2"></span>
+        </div>
+        <div id="gridPhi" class="grid-overlay hidden">
+          <span class="phi-h1"></span><span class="phi-h2"></span>
+          <span class="phi-v1"></span><span class="phi-v2"></span>
+        </div>
+        <div id="gridCross" class="grid-overlay hidden">
+          <span class="cross-h"></span><span class="cross-v"></span>
+        </div>
+
+        <!-- Electronic Spirit Level -->
+        <div id="horizonLevel" class="horizon-level hidden">
+          <div class="horizon-ticks"><span></span><span></span></div>
+          <div id="horizonBar" class="horizon-bar"></div>
+        </div>
+
+        <!-- Tap-to-Focus Reticle -->
+        <div id="focusReticle" class="focus-reticle" style="left:50%;top:50%;"></div>
+
+        <!-- Top HUD -->
+        <div id="hudTop" class="hud-top hidden">
+          <div class="hud-group">
+            <span id="lensBadge" class="hud-pill">Rear</span>
+            <span id="modeBadge" class="hud-pill accent">AUTO</span>
+            <span id="trackingBadge" class="hud-pill hidden">3D World Lock</span>
+            <span id="aebBadge" class="hud-pill hidden">AEB ±1</span>
+          </div>
+          <div class="hud-group">
+            <span id="fmtBadge" class="hud-pill">JPEG</span>
+            <span id="zoomBadge" class="hud-pill">1.0×</span>
+          </div>
+        </div>
+
+        <!-- Bottom HUD -->
+        <div id="hudBottom" class="hud-bottom hidden">
+          <div id="histogramWrap" class="histogram-wrap">
+            <div class="histogram-label"><span>RGB</span><span id="clipIndicator"></span></div>
+            <canvas id="histogramCanvas" width="128" height="44"></canvas>
+          </div>
+          <div id="exifLive" class="exif-live">f/8.0 · AUTO · ISO AUTO · WB AUTO</div>
+        </div>
+
+        <div id="countdownOverlay" class="countdown-overlay hidden">3</div>
+        <div id="shutterFlash" class="shutter-flash"></div>
+
+        <!-- Startup / Permission Overlay -->
+        <div id="stageOverlay" class="stage-overlay">
+          <div class="icon-badge">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+              <circle cx="12" cy="13" r="4"/>
+            </svg>
+          </div>
+          <h2 id="overlayTitle">Ready to open Lens Pro Vision</h2>
+          <p id="overlayMessage">
+            Tap Enable Live Camera to activate your lens &amp; 3D motion sensors for manual photography, world-anchored 3D measurements, hand tracking, and spatial 3D objects.
+          </p>
+          <div class="overlay-actions">
+            <button id="btnStart" type="button" class="btn-primary">Enable Live Camera</button>
+            <label for="nativeInput" class="btn-label">Native Camera</label>
+            <label for="libraryInput" class="btn-label">Upload Photo</label>
+          </div>
+        </div>
+      </div>
+
+      <input id="nativeInput" type="file" accept="image/*" capture="environment" class="hidden" />
+      <input id="libraryInput" type="file" accept="image/*" class="hidden" />
+
+      <!-- ALWAYS-VISIBLE GLOBAL ZOOM BAR (Active across ALL 4 modes) -->
+      <div class="global-zoom-bar" aria-label="Camera zoom">
+        <span class="zoom-label">Zoom</span>
+        <div class="zoom-quicks" role="group" aria-label="Quick zoom stops">
+          <button type="button" class="zoom-quick active" data-zoom="1">1×</button>
+          <button type="button" class="zoom-quick" data-zoom="2">2×</button>
+          <button type="button" class="zoom-quick" data-zoom="3">3×</button>
+        </div>
+        <input id="globalZoomSlider" type="range" min="1" max="4" step="0.1" value="1" aria-label="Zoom slider" />
+        <span id="globalZoomReadout" class="zoom-readout">1.0×</span>
+      </div>
+
+      <!-- MODE 1: PRO CAMERA CONTROLS -->
+      <div id="panelCamera">
+        <div id="proStrip" class="pro-strip" role="tablist" aria-label="Pro camera controls"></div>
+
+        <div id="dialTray" class="dial-tray hidden">
+          <div class="dial-head">
+            <div class="dial-title-wrap">
+              <span id="dialTitle">ISO</span>
+              <span id="dialSourceBadge" class="tag-sim">Sim</span>
+            </div>
+            <div class="dial-actions">
+              <button id="btnDialAuto" type="button">Auto</button>
+              <button id="btnDialClose" type="button">Done</button>
+            </div>
+          </div>
+          <div class="dial-slider-row">
+            <input id="dialSlider" type="range" min="0" max="100" step="1" value="50" />
+            <span id="dialReadout" class="dial-readout">AUTO</span>
+          </div>
+          <div id="dialPresets" class="preset-row"></div>
+          <div id="dialNote" class="dial-note"></div>
+        </div>
+
+        <div id="filterStrip" class="filter-strip" role="radiogroup" aria-label="Color profiles"></div>
+      </div>
+
+      <!-- MODE 2: 3D WORLD-ANCHORED MEASURE (NO CALIBRATION REQUIRED) -->
+      <div id="panelMeasure" class="mode-panel hidden">
+        <div class="panel-row">
+          <div class="dial-title-wrap">
+            <span>3D Spatial Measure</span>
+            <span id="measureDepthTag" class="tag-hw">3D IMU + SLAM</span>
+          </div>
+          <div class="dial-actions">
+            <button id="btnMeasureXR" type="button" class="btn-primary hidden">Hardware LiDAR AR</button>
+            <button id="btnMeasureAddCenter" type="button" class="btn-primary">+ Add Point</button>
+            <button id="btnMeasureNewLine" type="button">New Line</button>
+            <button id="btnMeasureUndo" type="button">Undo</button>
+            <button id="btnMeasureClear" type="button" class="btn-danger">Clear</button>
+          </div>
+        </div>
+
+        <div class="stat-grid">
+          <div class="stat-box"><span>Live / Last</span><strong id="statMeasureLast">—</strong></div>
+          <div class="stat-box"><span>Total Length</span><strong id="statMeasureTotal">—</strong></div>
+          <div class="stat-box"><span>Surface / Area</span><strong id="statMeasureArea">—</strong></div>
+        </div>
+
+        <div class="dial-slider-row">
+          <label for="measureHeightSlider">Lens Height</label>
+          <input id="measureHeightSlider" type="range" min="0.20" max="2.00" step="0.05" value="0.75" />
+          <span id="measureHeightReadout" class="dial-readout">0.75 m</span>
+        </div>
+
+        <div class="preset-row">
+          <button type="button" class="preset-chip height-btn" data-h="0.45">Desk (0.45m)</button>
+          <button type="button" class="preset-chip height-btn active" data-h="0.75">Table (0.75m)</button>
+          <button type="button" class="preset-chip height-btn" data-h="1.35">Floor (1.35m)</button>
+          <button type="button" class="preset-chip unit-btn active" data-unit="cm">cm</button>
+          <button type="button" class="preset-chip unit-btn" data-unit="in">in</button>
+          <button type="button" class="preset-chip unit-btn" data-unit="m">m</button>
+          <button id="btnMeasureLoop" type="button" class="preset-chip">Close Area</button>
+          <button id="btnMeasureHand" type="button" class="preset-chip">Hand Pinch Pin</button>
+        </div>
+
+        <div id="measureSensorBanner" class="sensor-banner">
+          <div id="measureSensorText" class="sensor-text">
+            <strong>Auto 3D Gravity-Plane Raycasting:</strong> Aim the 3D ring at a surface and tap <strong>+ Add Point</strong>, then pan to the second point — pins stay anchored in 3D space with zero calibration needed.
+          </div>
+        </div>
+      </div>
+
+      <!-- MODE 3: HAND TRACKING -->
+      <div id="panelHands" class="mode-panel hidden">
+        <div class="panel-row">
+          <div class="dial-title-wrap">
+            <span>AI Hand Tracking (21 Landmarks)</span>
+            <span id="handStatusTag" class="tag-hw">On-Device</span>
+          </div>
+          <div class="dial-actions">
+            <button id="btnHandTrails" type="button" class="active">Trails: On</button>
+            <button id="btnHandClearTrails" type="button">Clear</button>
+            <button id="btnHandPeaceShutter" type="button" class="active">✌️ Shutter: On</button>
+          </div>
+        </div>
+
+        <div class="stat-grid">
+          <div class="stat-box"><span>Gesture</span><strong id="statHandGesture">None</strong></div>
+          <div class="stat-box"><span>Pinch</span><strong id="statHandPinch">0%</strong></div>
+          <div class="stat-box"><span>Hand Depth / FPS</span><strong id="statHandDist">—</strong></div>
+        </div>
+
+        <div class="dial-note">
+          Show 1 or 2 hands to the camera for real-time 21-joint tracking, pinch strength, fingertip light trails, and hands-free <strong>✌️ Peace sign</strong> shutter capture.
+        </div>
+      </div>
+
+      <!-- MODE 4: SPATIAL 3D AR / VR OBJECT STUDIO -->
+      <div id="panelSpatial" class="mode-panel hidden">
+        <div class="panel-row">
+          <div class="dial-title-wrap">
+            <span>Spatial 3D Studio</span>
+            <span id="spatialGrabTag" class="tag-hw">World Locked</span>
+          </div>
+          <div class="dial-actions">
+            <button id="btnSpatialXR" type="button" class="btn-primary hidden">Hardware LiDAR AR</button>
+            <!-- Native iOS ARKit + Hardware LiDAR Launcher (WebKit requires <img> inside <a rel="ar">) -->
+            <a id="btnNativeLidarAR" rel="ar" download="lens-spatial.usdz" href="#" class="btn-link btn-ar-native hidden" title="Open placed 3D objects in Apple ARKit with hardware LiDAR">
+              <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" alt="" />
+              <span>Native LiDAR AR</span>
+            </a>
+            <button id="btnSpatialSpawn" type="button" class="btn-primary">+ Place</button>
+            <button id="btnSpatialRecenter" type="button" title="Bring placed objects in front of current camera view">Recenter</button>
+            <button id="btnSpatialDelete" type="button">Delete</button>
+            <button id="btnSpatialClear" type="button" class="btn-danger">Clear</button>
+          </div>
+        </div>
+
+        <!-- 3D Shape Library -->
+        <div class="preset-row" id="shapeStrip" aria-label="3D shapes">
+          <button type="button" class="preset-chip shape-btn active" data-shape="cube">Cube</button>
+          <button type="button" class="preset-chip shape-btn" data-shape="sphere">Sphere</button>
+          <button type="button" class="preset-chip shape-btn" data-shape="torus">Torus</button>
+          <button type="button" class="preset-chip shape-btn" data-shape="cone">Cone</button>
+          <button type="button" class="preset-chip shape-btn" data-shape="cylinder">Cylinder</button>
+          <button type="button" class="preset-chip shape-btn" data-shape="crystal">Crystal</button>
+        </div>
+
+        <!-- Color Swatches & Toggles -->
+        <div class="panel-row">
+          <div class="swatch-row" id="colorSwatches" aria-label="Object color">
+            <button type="button" class="swatch active" data-color="#14b8a6" style="background:#14b8a6" aria-label="Teal"></button>
+            <button type="button" class="swatch" data-color="#f59e0b" style="background:#f59e0b" aria-label="Amber"></button>
+            <button type="button" class="swatch" data-color="#fb7185" style="background:#fb7185" aria-label="Coral"></button>
+            <button type="button" class="swatch" data-color="#38bdf8" style="background:#38bdf8" aria-label="Sky"></button>
+            <button type="button" class="swatch" data-color="#f8fafc" style="background:#f8fafc" aria-label="White"></button>
+            <button type="button" class="swatch" data-color="#334155" style="background:#334155" aria-label="Slate"></button>
+          </div>
+          <div class="dial-actions">
+            <button id="btnSpatialWorldLock" type="button" class="active">World Lock: On</button>
+            <button id="btnSpatialHandGrab" type="button" class="active">Hand Grab: On</button>
+            <button id="btnSpatialWire" type="button">Wire</button>
+            <button id="btnSpatialSpin" type="button">Spin</button>
+          </div>
+        </div>
+
+        <div class="dial-slider-row">
+          <label for="spatialDepthSlider">Depth (Z)</label>
+          <input id="spatialDepthSlider" type="range" min="0.45" max="4.0" step="0.05" value="1.2" />
+          <span id="spatialDepthReadout" class="dial-readout">1.20 m</span>
+        </div>
+
+        <div class="dial-slider-row">
+          <label for="spatialScaleSlider">Scale</label>
+          <input id="spatialScaleSlider" type="range" min="0.4" max="3.0" step="0.05" value="1.0" />
+          <span id="spatialScaleReadout" class="dial-readout">1.00×</span>
+        </div>
+
+        <div id="spatialSensorBanner" class="sensor-banner">
+          <div id="spatialSensorText" class="sensor-text">
+            <strong>3D World Anchoring Active:</strong> Objects stay in their physical spot as you pan or tilt your phone. <strong>Pinch thumb + index</strong> over any shape to grab &amp; move it in 3D space, or pinch with two hands to scale.
+          </div>
+        </div>
+      </div>
+
+      <!-- Primary Camera Control Deck -->
+      <div class="deck">
+        <div class="deck-side">
+          <button id="btnLastThumb" type="button" class="thumb-btn" disabled aria-label="Open latest photo">
+            <img id="lastThumbImg" alt="Latest photo" class="hidden" />
+            <svg id="lastThumbIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
+              <circle cx="8.5" cy="8.5" r="1.5"/>
+              <polyline points="21 15 16 10 5 21"/>
+            </svg>
+          </button>
+        </div>
+
+        <button id="btnShutter" type="button" class="shutter-btn" disabled aria-label="Capture photo">
+          <span class="shutter-core"></span>
+        </button>
+
+        <div class="deck-side right">
+          <button id="btnFlip" type="button" class="round-btn" disabled title="Flip front/rear lens" aria-label="Flip camera">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
+              <path d="M3 3v5h5"/>
+              <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/>
+              <path d="M16 16h5v5"/>
+            </svg>
+          </button>
+          <button id="btnStop" type="button" class="round-btn hidden" title="Stop camera" aria-label="Stop camera">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+              <rect x="6" y="6" width="12" height="12" rx="2"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </main>
+
+    <!-- Session Gallery -->
+    <section id="gallerySection" class="card gallery-card">
+      <div class="gallery-header">
+        <div>
+          <h2>Captured Photos</h2>
+          <p id="galleryMeta" class="subtitle">No photos captured yet</p>
+        </div>
+        <div class="header-actions">
+          <label for="nativeInput" class="btn-label">+ Native Shot</label>
+          <button id="btnClearAll" type="button" class="btn-danger hidden">Clear All</button>
+        </div>
+      </div>
+      <div id="galleryGrid" class="gallery-grid">
+        <div id="emptyBox" class="empty-box">Photos captured in any mode (including 3D objects, hand tracking, and 3D measurements) appear here with download and share.</div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Photo Inspection Lightbox -->
+  <div id="photoModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="card modal-card">
+      <div class="modal-head">
+        <div>
+          <strong id="modalTitle">Photo Preview</strong>
+          <div id="modalInfo" class="subtitle"></div>
+        </div>
+        <button id="btnCloseModal" type="button">Close</button>
+      </div>
+      <div class="modal-body">
+        <img id="modalImage" alt="Full photo preview" />
+      </div>
+      <div id="modalExifBar" class="modal-exif-bar"></div>
+      <div class="modal-foot">
+        <button id="btnModalDelete" type="button" class="btn-danger">Delete</button>
+        <div class="header-actions">
+          <button id="btnModalShare" type="button" class="hidden">Share</button>
+          <a id="btnModalDownload" class="btn-link btn-primary" download="photo.jpg">Download</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- WebXR Fullscreen AR DOM Overlay -->
+  <div id="xrOverlay" class="xr-overlay hidden">
+    <div class="xr-bar">
+      <span id="xrReadout" class="xr-pill">Scanning surface...</span>
+      <button id="btnExitXR" type="button" class="xr-pill">Exit AR</button>
+    </div>
+    <div class="xr-bar">
+      <span class="xr-pill">Tap screen on reticle to place 3D anchor / object</span>
+    </div>
+  </div>
+
+  <!-- Offscreen Processing Canvases -->
+  <canvas id="captureCanvas" class="hidden"></canvas>
+  <canvas id="blurCanvas" class="hidden"></canvas>
+  <canvas id="analysisCanvas" width="160" height="120" class="hidden"></canvas>
+
+  <script type="module" src="/public/app.js"></script>
+</body>
+</html>
