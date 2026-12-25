@@ -127,6 +127,7 @@ export class VisionEngine {
     this.xrOverlayEl = opts.xrOverlayEl;
     this.getMirror = opts.getMirror;
     this.getZoom = opts.getZoom || (() => 1.0);
+    this.getDigitalZoom = opts.getDigitalZoom || (() => 1.0);
     this.getHardwareFocusDist = opts.getHardwareFocusDist || (() => null);
     this.getActiveSource = opts.getActiveSource;
     this.onTelemetry = opts.onTelemetry || (() => {});
@@ -298,9 +299,16 @@ export class VisionEngine {
 
       // Ingest Apple Neural Engine 21-joint hand detections + true LiDAR hand distance!
       if (Array.isArray(payload.hands)) {
+        const rect = this.stageEl.getBoundingClientRect();
+        const winW = window.innerWidth || rect.width || 1;
+        const winH = window.innerHeight || rect.height || 1;
         const hands = payload.hands.map((h, idx) => {
-          const stagePts = h.landmarks;
-          const info = this._classifyHand(stagePts, stagePts);
+          const rawLm = h.landmarks;
+          const stagePts = rawLm.map(p => ({
+            x: rect.width > 0 ? (p.x * winW - rect.left) / rect.width : p.x,
+            y: rect.height > 0 ? (p.y * winH - rect.top) / rect.height : p.y
+          }));
+          const info = this._classifyHand(rawLm, stagePts);
           info.handedness = h.handedness || `Hand ${idx + 1}`;
           if (typeof h.lidarDistCm === 'number') {
             info.estDistanceCm = h.lidarDistCm;
@@ -333,6 +341,11 @@ export class VisionEngine {
         resolve(null);
         return;
       }
+      const rect = this.stageEl.getBoundingClientRect();
+      const winW = window.innerWidth || rect.width || 1;
+      const winH = window.innerHeight || rect.height || 1;
+      const fx = (rect.left + nx * rect.width) / winW;
+      const fy = (rect.top + ny * rect.height) / winH;
       const reqId = `rc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const timer = setTimeout(() => {
         this.nativeLiDAR.pendingRaycasts.delete(reqId);
@@ -342,7 +355,7 @@ export class VisionEngine {
         clearTimeout(timer);
         resolve(hit);
       });
-      window.webkit.messageHandlers.lidarBridge.postMessage({ action: 'raycast', x: nx, y: ny, reqId });
+      window.webkit.messageHandlers.lidarBridge.postMessage({ action: 'raycast', x: fx, y: fy, reqId });
     });
   }
 
@@ -515,6 +528,29 @@ export class VisionEngine {
     if (ctx) ctx.clearRect(0, 0, this.visionCanvas.width, this.visionCanvas.height);
   }
 
+  _getVisibleVideoCrop(vw, vh) {
+    const rect = this.stageEl.getBoundingClientRect();
+    const sw = rect.width || 640;
+    const sh = rect.height || 480;
+    const stageRatio = sw / sh;
+    let cropW = vw;
+    let cropH = vh;
+    if (vw / vh > stageRatio) {
+      cropW = vh * stageRatio;
+    } else {
+      cropH = vw / stageRatio;
+    }
+    const dz = Math.max(1, this.getDigitalZoom());
+    cropW /= dz;
+    cropH /= dz;
+    return {
+      sx: (vw - cropW) * 0.5,
+      sy: (vh - cropH) * 0.5,
+      sw: cropW,
+      sh: cropH
+    };
+  }
+
   _videoNormToStageNorm(nx, ny) {
     const vw = this.videoEl.videoWidth || 1280;
     const vh = this.videoEl.videoHeight || 720;
@@ -524,16 +560,18 @@ export class VisionEngine {
 
     const videoRatio = vw / vh;
     const stageRatio = sw / sh;
-    let sx = nx;
-    let sy = ny;
+    const dz = Math.max(1, this.getDigitalZoom());
 
+    let fracX = 1 / dz;
+    let fracY = 1 / dz;
     if (videoRatio > stageRatio) {
-      const visibleFrac = stageRatio / videoRatio;
-      sx = (nx - (1 - visibleFrac) / 2) / visibleFrac;
+      fracX = (stageRatio / videoRatio) / dz;
     } else {
-      const visibleFrac = videoRatio / stageRatio;
-      sy = (ny - (1 - visibleFrac) / 2) / visibleFrac;
+      fracY = (videoRatio / stageRatio) / dz;
     }
+
+    let sx = (nx - 0.5) / fracX + 0.5;
+    const sy = (ny - 0.5) / fracY + 0.5;
 
     if (this.getMirror()) sx = 1 - sx;
     return { x: sx, y: sy };
@@ -604,11 +642,15 @@ export class VisionEngine {
     if (this.nativeLiDAR.active) return; // Native ARKit LiDAR provides true hardware 6DoF SLAM!
     if (!this.worldLock || !this.THREE || !this.camera) return;
     if (!this.videoEl || this.videoEl.readyState < 2 || this.videoEl.paused) return;
+    const vw = this.videoEl.videoWidth;
+    const vh = this.videoEl.videoHeight;
+    if (!vw || !vh) return;
 
     const T = this.THREE;
     const ow = 96, oh = 72;
+    const crop = this._getVisibleVideoCrop(vw, vh);
     const oCtx = this.optical.canvas.getContext('2d', { willReadFrequently: true });
-    oCtx.drawImage(this.videoEl, 0, 0, ow, oh);
+    oCtx.drawImage(this.videoEl, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, ow, oh);
     const rgba = oCtx.getImageData(0, 0, ow, oh).data;
     const gray = new Uint8Array(ow * oh);
     for (let i = 0, p = 0; i < rgba.length; i += 4, p++) {

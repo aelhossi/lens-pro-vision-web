@@ -23,9 +23,10 @@ const STATIC_ROUTES = {
   '/public/styles.css': path.join(rootDir, 'public', 'styles.css'),
   '/public/app.js': path.join(rootDir, 'public', 'app.js'),
   '/public/vision.js': path.join(rootDir, 'public', 'vision.js'),
+  '/public/exif.js': path.join(rootDir, 'public', 'exif.js'),
 };
 
-const PERMISSIONS_POLICY = 'camera=(self), gyroscope=(self), accelerometer=(self), xr-spatial-tracking=(self)';
+const PERMISSIONS_POLICY = 'camera=(self), geolocation=(self), gyroscope=(self), accelerometer=(self), xr-spatial-tracking=(self)';
 
 const server = http.createServer((req, res) => {
   const urlPath = (req.url || '/').split('?')[0];

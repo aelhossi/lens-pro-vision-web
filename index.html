@@ -85,8 +85,9 @@
       </div>
 
       <div class="opt-group">
-        <span class="group-title">Orientation</span>
-        <div class="seg-grid two">
+        <span class="group-title">Location &amp; Orientation</span>
+        <div class="seg-grid">
+          <button id="btnGps" type="button" class="active" title="Embed GPS geo-data in saved photos">GPS: On</button>
           <button id="btnMirror" type="button">Mirror: Off</button>
           <button id="btnResetFocus" type="button">Center AF</button>
         </div>
@@ -148,6 +149,7 @@
             <span id="modeBadge" class="hud-pill accent">AUTO</span>
             <span id="trackingBadge" class="hud-pill hidden">3D World Lock</span>
             <span id="aebBadge" class="hud-pill hidden">AEB ±1</span>
+            <span id="gpsBadge" class="hud-pill hidden">GPS…</span>
           </div>
           <div class="hud-group">
             <span id="fmtBadge" class="hud-pill">JPEG</span>

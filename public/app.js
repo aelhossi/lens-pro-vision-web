@@ -1,4 +1,5 @@
 import { VisionEngine } from '/public/vision.js';
+import { embedMetadataInDataUrl } from '/public/exif.js';
 
 const FILTERS = [
   { id: 'natural', label: 'Natural', css: '' },
@@ -82,7 +83,13 @@ const state = {
     liveFocusDistM: null
   },
   analysisTimer: null,
-  orientationAttached: false
+  orientationAttached: false,
+  geo: {
+    enabled: true,
+    watchId: null,
+    status: 'idle', // idle | searching | locked | denied | unsupported
+    coords: null    // { latitude, longitude, altitude, accuracy, heading, timestamp }
+  }
 };
 
 const $ = id => document.getElementById(id);
@@ -100,6 +107,7 @@ const els = {
   btnPeaking: $('btnPeaking'),
   btnLevel: $('btnLevel'),
   btnAeb: $('btnAeb'),
+  btnGps: $('btnGps'),
   btnMirror: $('btnMirror'),
   btnResetFocus: $('btnResetFocus'),
   deviceRow: $('deviceRow'),
@@ -124,6 +132,7 @@ const els = {
   modeBadge: $('modeBadge'),
   trackingBadge: $('trackingBadge'),
   aebBadge: $('aebBadge'),
+  gpsBadge: $('gpsBadge'),
   fmtBadge: $('fmtBadge'),
   zoomBadge: $('zoomBadge'),
   hudBottom: $('hudBottom'),
@@ -231,6 +240,97 @@ const formatShutter = sec => (sec >= 0.4 ? `${sec.toFixed(sec >= 1 ? 0 : 1)}s` :
 const formatEV = ev => (Math.abs(ev) < 0.05 ? '0.0' : `${ev > 0 ? '+' : ''}${ev.toFixed(1)}`);
 const formatAperture = f => (f >= 10 ? `f/${Math.round(f)}` : `f/${f.toFixed(1)}`);
 
+function formatGpsCoords(coords) {
+  if (!coords || typeof coords.latitude !== 'number' || typeof coords.longitude !== 'number') return null;
+  const latDir = coords.latitude >= 0 ? 'N' : 'S';
+  const lngDir = coords.longitude >= 0 ? 'E' : 'W';
+  const base = `${Math.abs(coords.latitude).toFixed(5)}°${latDir}, ${Math.abs(coords.longitude).toFixed(5)}°${lngDir}`;
+  const parts = [base];
+  if (typeof coords.altitude === 'number' && Number.isFinite(coords.altitude)) {
+    parts.push(`${Math.round(coords.altitude)}m alt`);
+  }
+  if (typeof coords.accuracy === 'number' && Number.isFinite(coords.accuracy) && coords.accuracy > 0) {
+    parts.push(`±${Math.round(coords.accuracy)}m`);
+  }
+  return parts.join(' · ');
+}
+
+function stopGeoWatch() {
+  if (state.geo.watchId !== null && navigator.geolocation) {
+    navigator.geolocation.clearWatch(state.geo.watchId);
+    state.geo.watchId = null;
+  }
+  if (!state.geo.enabled) {
+    state.geo.status = 'idle';
+  }
+  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lidarBridge) {
+    window.webkit.messageHandlers.lidarBridge.postMessage({ action: 'setGpsEnabled', enabled: state.geo.enabled });
+  }
+}
+
+function startGeoWatch() {
+  if (!state.geo.enabled) return;
+  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.lidarBridge) {
+    window.webkit.messageHandlers.lidarBridge.postMessage({ action: 'setGpsEnabled', enabled: true });
+    if (!state.geo.coords) state.geo.status = 'searching';
+    syncVisuals();
+  }
+  if (!('geolocation' in navigator)) {
+    if (!(vision && vision.isNativeBridge)) {
+      state.geo.status = 'unsupported';
+      syncVisuals();
+    }
+    return;
+  }
+  if (state.geo.watchId !== null) return;
+  if (!state.geo.coords) state.geo.status = 'searching';
+  syncVisuals();
+
+  state.geo.watchId = navigator.geolocation.watchPosition(
+    pos => {
+      const c = pos.coords;
+      state.geo.coords = {
+        latitude: c.latitude,
+        longitude: c.longitude,
+        altitude: typeof c.altitude === 'number' && Number.isFinite(c.altitude) ? c.altitude : null,
+        accuracy: typeof c.accuracy === 'number' && Number.isFinite(c.accuracy) ? c.accuracy : null,
+        heading: typeof c.heading === 'number' && Number.isFinite(c.heading) && c.heading >= 0 ? c.heading : null,
+        timestamp: pos.timestamp || Date.now()
+      };
+      state.geo.status = 'locked';
+      renderCapabilitiesInspector();
+      syncVisuals();
+    },
+    err => {
+      // Keep native bridge coords if running inside LensProLiDAR
+      if (vision && vision.isNativeBridge && state.geo.coords) return;
+      if (err && err.code === 1) {
+        state.geo.status = 'denied';
+      } else if (!state.geo.coords) {
+        state.geo.status = 'searching';
+      }
+      syncVisuals();
+    },
+    { enableHighAccuracy: true, maximumAge: 15000, timeout: 15000 }
+  );
+}
+
+// Receive direct CoreLocation GPS + True Heading updates when running inside native LensProLiDAR iOS app
+window.__onNativeGPSUpdate = (gps) => {
+  if (!state.geo.enabled || !gps || typeof gps.latitude !== 'number' || typeof gps.longitude !== 'number') return;
+  state.geo.coords = {
+    latitude: gps.latitude,
+    longitude: gps.longitude,
+    altitude: typeof gps.altitude === 'number' && Number.isFinite(gps.altitude) ? gps.altitude : null,
+    accuracy: typeof gps.accuracy === 'number' && Number.isFinite(gps.accuracy) ? gps.accuracy : null,
+    heading: typeof gps.heading === 'number' && Number.isFinite(gps.heading) && gps.heading >= 0 ? gps.heading : null,
+    timestamp: gps.timestamp || Date.now()
+  };
+  state.geo.status = 'locked';
+  renderCapabilitiesInspector();
+  syncVisuals();
+};
+
 function setStatus(mode, text) {
   els.statusDot.className = `status-dot ${mode || ''}`.trim();
   els.statusSubtitle.textContent = text;
@@ -275,6 +375,7 @@ const vision = new VisionEngine({
   xrOverlayEl: els.xrOverlay,
   getMirror: () => state.mirror,
   getZoom: () => state.pro.zoom,
+  getDigitalZoom: () => (state.hw.zoom ? 1 : state.pro.zoom),
   getHardwareFocusDist: () => state.hw.liveFocusDistM,
   getActiveSource: () => Boolean(state.stream || state.fallbackBitmap || (vision && vision.isNativeBridge)),
   onStatus: (msg) => setStatus((state.stream || (vision && vision.isNativeBridge)) ? 'live' : 'warn', msg),
@@ -449,6 +550,7 @@ function renderCapabilitiesInspector() {
     ['Kelvin WB', state.hw.colorTemperature],
     ['Focus', state.hw.focusDistance],
     ['Zoom', state.hw.zoom],
+    ['GPS Geo-EXIF', Boolean(state.geo.coords || ('geolocation' in navigator) || vision.isNativeBridge)],
     ['3D Gyro IMU', vision.imu.active],
     ['WebXR LiDAR', vision.xrSupported],
     ['iOS ARKit USDZ', vision.isIOS]
@@ -730,7 +832,62 @@ function renderFilters() {
   });
 }
 
+function getSourceCropRect(srcW, srcH) {
+  const [aw, ah] = state.aspect.split('/').map(Number);
+  const targetRatio = aw / ah;
+  let cropW = srcW, cropH = srcH;
+  if (srcW / srcH > targetRatio) cropW = srcH * targetRatio;
+  else cropH = srcW / targetRatio;
+  const z = state.hw.zoom ? 1 : state.pro.zoom;
+  cropW /= z;
+  cropH /= z;
+  return {
+    sx: (srcW - cropW) * 0.5,
+    sy: (srcH - cropH) * 0.5,
+    sw: cropW,
+    sh: cropH
+  };
+}
+
+// Explicitly size <video> / <img> to exact cover dimensions (coverW x coverH) centered inside .stage
+// so iOS Safari's hardware AVSampleBufferDisplayLayer never letterboxes or misaligns live HUD overlays!
+function layoutStageMedia() {
+  const rect = els.stage.getBoundingClientRect();
+  const sw = rect.width;
+  const sh = rect.height;
+  if (!sw || !sh) return;
+
+  const fitEl = (el, srcW, srcH) => {
+    if (!srcW || !srcH) {
+      el.style.left = '0px';
+      el.style.top = '0px';
+      el.style.width = `${sw}px`;
+      el.style.height = `${sh}px`;
+      el.style.transformOrigin = '50% 50%';
+      return;
+    }
+    const coverScale = Math.max(sw / srcW, sh / srcH);
+    const coverW = srcW * coverScale;
+    const coverH = srcH * coverScale;
+    el.style.width = `${coverW.toFixed(2)}px`;
+    el.style.height = `${coverH.toFixed(2)}px`;
+    el.style.left = `${((sw - coverW) * 0.5).toFixed(2)}px`;
+    el.style.top = `${((sh - coverH) * 0.5).toFixed(2)}px`;
+    el.style.transformOrigin = '50% 50%';
+  };
+
+  if (state.stream) {
+    fitEl(els.videoEl, els.videoEl.videoWidth, els.videoEl.videoHeight);
+  }
+  if (state.fallbackBitmap) {
+    fitEl(els.fallbackImg, state.fallbackBitmap.naturalWidth, state.fallbackBitmap.naturalHeight);
+  }
+}
+
 function syncVisuals() {
+  els.stage.style.aspectRatio = state.aspect.replace('/', ' / ');
+  layoutStageMedia();
+
   const filter = currentFilter();
   const scaleX = state.mirror ? -1 : 1;
   const digitalScale = state.hw.zoom ? 1 : state.pro.zoom;
@@ -773,9 +930,24 @@ function syncVisuals() {
     els.dofBlurLayer.style.webkitBackdropFilter = 'none';
   }
 
-  els.stage.style.aspectRatio = state.aspect.replace('/', ' / ');
   els.fmtBadge.textContent = state.format.toUpperCase();
   els.aebBadge.classList.toggle('hidden', !state.aebEnabled);
+
+  const showGps = active && state.geo.enabled;
+  els.gpsBadge.classList.toggle('hidden', !showGps);
+  if (showGps) {
+    els.gpsBadge.classList.toggle('accent', state.geo.status === 'locked');
+    els.gpsBadge.classList.toggle('warn', state.geo.status === 'denied' || state.geo.status === 'unsupported');
+    if (state.geo.status === 'locked') {
+      els.gpsBadge.textContent = 'GPS ✓';
+    } else if (state.geo.status === 'denied') {
+      els.gpsBadge.textContent = 'GPS Blocked';
+    } else if (state.geo.status === 'unsupported') {
+      els.gpsBadge.textContent = 'No GPS';
+    } else {
+      els.gpsBadge.textContent = 'GPS…';
+    }
+  }
 
   const showTrack = active && (vision.isNativeBridge || ((state.mode === 'measure' || state.mode === 'spatial') && vision.worldLock));
   els.trackingBadge.classList.toggle('hidden', !showTrack);
@@ -834,11 +1006,18 @@ function runFrameAnalysis() {
   const sh = state.stream ? els.videoEl.videoHeight : state.fallbackBitmap.naturalHeight;
   if (!sw || !sh) return;
 
-  const w = 160, h = 120;
+  const [aw, ah] = state.aspect.split('/').map(Number);
+  const w = 160;
+  const h = Math.max(60, Math.round(w / (aw / ah)));
+  if (els.analysisCanvas.width !== w || els.analysisCanvas.height !== h) {
+    els.analysisCanvas.width = w;
+    els.analysisCanvas.height = h;
+  }
+  const crop = getSourceCropRect(sw, sh);
   const aCtx = els.analysisCanvas.getContext('2d', { willReadFrequently: true });
   aCtx.save();
   if (state.mirror) { aCtx.translate(w, 0); aCtx.scale(-1, 1); }
-  aCtx.drawImage(src, 0, 0, w, h);
+  aCtx.drawImage(src, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, w, h);
   aCtx.restore();
 
   const d = aCtx.getImageData(0, 0, w, h).data;
@@ -906,6 +1085,9 @@ function runFrameAnalysis() {
 // ===================== CAMERA LIFECYCLE =====================
 function stopStream() {
   stopAnalysisLoop();
+  if (!vision.isNativeBridge && !state.fallbackBitmap) {
+    stopGeoWatch();
+  }
   if (state.countdownHandle) { clearInterval(state.countdownHandle); state.countdownHandle = null; els.countdownOverlay.classList.add('hidden'); }
   if (state.stream) { state.stream.getTracks().forEach(t => t.stop()); state.stream = null; }
   state.torchOn = false;
@@ -973,12 +1155,13 @@ function inspectTrackCapabilities(track) {
 }
 
 async function startCamera(useDeviceId = false) {
-  // Activate 3D gyroscope/motion sensors right inside the user's tap gesture so 3D world anchoring works immediately!
+  // Activate 3D gyroscope/motion sensors & GPS geo-tagging right inside the user's tap gesture!
   vision.enableMotionSensors().then(() => {
     renderCapabilitiesInspector();
     updateSensorExplanationBanners();
     syncVisuals();
   });
+  startGeoWatch();
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     els.overlayTitle.textContent = 'Live camera unavailable here';
@@ -988,6 +1171,7 @@ async function startCamera(useDeviceId = false) {
     return;
   }
   stopStream();
+  startGeoWatch();
   state.fallbackBitmap = null;
   els.fallbackImg.classList.add('hidden');
   setStatus('warn', 'Requesting camera permission...');
@@ -1020,12 +1204,16 @@ async function startCamera(useDeviceId = false) {
     els.btnFlip.disabled = false;
     els.btnStop.classList.remove('hidden');
 
+    layoutStageMedia();
     vision.resetWorldOrigin();
-    const dims = settings.width && settings.height ? ` (${settings.width}×${settings.height})` : '';
+    const dims = (els.videoEl.videoWidth && els.videoEl.videoHeight)
+      ? ` (${els.videoEl.videoWidth}×${els.videoEl.videoHeight})`
+      : (settings.width && settings.height ? ` (${settings.width}×${settings.height})` : '');
     setStatus('live', `Live ${state.facingMode === 'user' ? 'front' : 'rear'} lens${dims}`);
     startAnalysisLoop();
     if (state.mode !== 'camera') vision.startLoop();
     syncAll();
+    requestAnimationFrame(layoutStageMedia);
   } catch (err) {
     let title = 'Could not access camera';
     let msg = err && err.message ? err.message : 'Camera permission was denied.';
@@ -1113,7 +1301,16 @@ function captureSingleFrame(extraEv = 0, labelSuffix = '', nativeBitmap = null) 
       img.onload = () => captureSingleFrame(extraEv, labelSuffix, img);
       img.src = dataUrl;
     };
-    window.webkit.messageHandlers.lidarBridge.postMessage({ action: 'captureSnapshot' });
+    const r = els.stage.getBoundingClientRect();
+    const winW = window.innerWidth || r.width || 1;
+    const winH = window.innerHeight || r.height || 1;
+    window.webkit.messageHandlers.lidarBridge.postMessage({
+      action: 'captureSnapshot',
+      x: r.left / winW,
+      y: r.top / winH,
+      w: r.width / winW,
+      h: r.height / winH
+    });
     return;
   }
 
@@ -1123,15 +1320,8 @@ function captureSingleFrame(extraEv = 0, labelSuffix = '', nativeBitmap = null) 
   const srcH = nativeBitmap ? nativeBitmap.naturalHeight : (state.stream ? els.videoEl.videoHeight : state.fallbackBitmap.naturalHeight);
   if (!srcW || !srcH) return;
 
-  const [aw, ah] = state.aspect.split('/').map(Number);
-  const targetRatio = aw / ah;
-  let cropW = srcW, cropH = srcH;
-  if (srcW / srcH > targetRatio) cropW = srcH * targetRatio;
-  else cropH = srcW / targetRatio;
-
-  const z = state.hw.zoom ? 1 : state.pro.zoom;
-  cropW /= z; cropH /= z;
-  const sx = (srcW - cropW) / 2, sy = (srcH - cropH) / 2;
+  const crop = getSourceCropRect(srcW, srcH);
+  const { sx, sy, sw: cropW, sh: cropH } = crop;
 
   const maxDim = 1920;
   let outW = Math.round(cropW), outH = Math.round(cropH);
@@ -1162,6 +1352,32 @@ function captureSingleFrame(extraEv = 0, labelSuffix = '', nativeBitmap = null) 
   const ext = isPng ? 'png' : 'jpg';
   const now = new Date();
   const modeTag = state.mode === 'camera' ? currentFilter().label : state.mode.toUpperCase();
+
+  const activeGps = (state.geo.enabled && state.geo.coords)
+    ? {
+        ...state.geo.coords,
+        heading: (typeof state.geo.coords.heading === 'number' && Number.isFinite(state.geo.coords.heading))
+          ? state.geo.coords.heading
+          : (vision.imu.active && typeof vision.imu.alpha === 'number' ? ((360 - vision.imu.alpha) % 360 + 360) % 360 : null)
+      }
+    : null;
+
+  const rawDataUrl = isPng ? c.toDataURL(mime) : c.toDataURL(mime, 0.95);
+  const dataUrl = embedMetadataInDataUrl(rawDataUrl, {
+    date: now,
+    camera: {
+      apertureF: state.pro.apertureF,
+      shutterSec: state.pro.shutterSec,
+      iso: state.pro.iso,
+      ev: state.pro.ev + extraEv,
+      wbAuto: state.pro.wbAuto,
+      width: outW,
+      height: outH
+    },
+    gps: activeGps
+  });
+
+  const gpsText = activeGps ? formatGpsCoords(activeGps) : null;
   const exif = {
     aperture: formatAperture(state.pro.apertureF),
     shutter: state.pro.shutterAuto ? 'AUTO' : formatShutter(state.pro.shutterSec),
@@ -1169,12 +1385,13 @@ function captureSingleFrame(extraEv = 0, labelSuffix = '', nativeBitmap = null) 
     wb: state.pro.wbAuto ? 'WB AUTO' : `${Math.round(state.pro.wbKelvin)}K`,
     ev: `${formatEV(state.pro.ev + extraEv)} EV`,
     zoom: `${state.pro.zoom.toFixed(1)}×`,
-    format: state.format.toUpperCase()
+    format: state.format.toUpperCase(),
+    gps: gpsText
   };
 
   state.photos.unshift({
     id: `p-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    dataUrl: isPng ? c.toDataURL(mime) : c.toDataURL(mime, 0.95),
+    dataUrl,
     mime,
     width: outW,
     height: outH,
@@ -1238,7 +1455,8 @@ function renderGallery() {
     btn.addEventListener('click', () => openModal(p.id));
     const foot = document.createElement('div');
     foot.className = 'photo-foot';
-    foot.innerHTML = `<div class="photo-meta"><strong>${p.filter}</strong><span>${p.exif.aperture} · ${p.exif.shutter} · ${p.exif.zoom}</span></div>`;
+    const gpsHint = p.exif.gps ? ' · GPS' : '';
+    foot.innerHTML = `<div class="photo-meta"><strong>${p.filter}</strong><span>${p.exif.aperture} · ${p.exif.shutter} · ${p.exif.zoom}${gpsHint}</span></div>`;
     const dl = document.createElement('a');
     dl.href = p.dataUrl; dl.download = p.filename; dl.className = 'btn-link'; dl.textContent = 'Save';
     foot.appendChild(dl); item.appendChild(btn); item.appendChild(foot);
@@ -1253,7 +1471,8 @@ function openModal(id) {
   els.modalTitle.textContent = `${p.filter} · ${p.aspect}`;
   els.modalInfo.textContent = `${p.width}×${p.height} · ${p.exif.format} · ${p.time}`;
   els.modalImage.src = p.dataUrl;
-  els.modalExifBar.innerHTML = `<span>${p.exif.aperture}</span><span>${p.exif.shutter}</span><span>${p.exif.iso}</span><span>${p.exif.ev}</span><span>${p.exif.wb}</span><span>${p.exif.zoom}</span>`;
+  const gpsSpan = p.exif.gps ? `<span>GPS ${p.exif.gps}</span>` : `<span>GPS Off / None</span>`;
+  els.modalExifBar.innerHTML = `<span>${p.exif.aperture}</span><span>${p.exif.shutter}</span><span>${p.exif.iso}</span><span>${p.exif.ev}</span><span>${p.exif.wb}</span><span>${p.exif.zoom}</span>${gpsSpan}`;
   els.btnModalDownload.href = p.dataUrl;
   els.btnModalDownload.download = p.filename;
   els.btnModalDownload.textContent = `Download ${p.exif.format}`;
@@ -1266,6 +1485,7 @@ function closeModal() { state.activeModalId = null; els.photoModal.classList.add
 function handleFile(e) {
   const f = e.target.files && e.target.files[0];
   if (!f) return;
+  startGeoWatch();
   const reader = new FileReader();
   reader.onload = () => {
     const img = new Image();
@@ -1277,9 +1497,11 @@ function handleFile(e) {
       els.stageOverlay.classList.add('hidden');
       els.btnShutter.disabled = false;
       setStatus('live', 'Photo loaded — adjust controls & tap shutter to save');
+      startGeoWatch();
       startAnalysisLoop();
       if (state.mode !== 'camera') vision.startLoop();
       syncAll();
+      requestAnimationFrame(layoutStageMedia);
     };
     img.src = reader.result;
   };
@@ -1530,6 +1752,19 @@ els.btnAeb.addEventListener('click', () => {
   els.btnAeb.classList.toggle('active', state.aebEnabled);
   syncVisuals();
 });
+els.btnGps.addEventListener('click', () => {
+  state.geo.enabled = !state.geo.enabled;
+  els.btnGps.textContent = state.geo.enabled ? 'GPS: On' : 'GPS: Off';
+  els.btnGps.classList.toggle('active', state.geo.enabled);
+  if (state.geo.enabled) {
+    if (state.stream || state.fallbackBitmap || vision.isNativeBridge) {
+      startGeoWatch();
+    }
+  } else {
+    stopGeoWatch();
+  }
+  syncVisuals();
+});
 els.btnMirror.addEventListener('click', () => {
   state.mirror = !state.mirror;
   els.btnMirror.textContent = state.mirror ? 'Mirror: On' : 'Mirror: Off';
@@ -1559,7 +1794,25 @@ els.btnModalShare.addEventListener('click', async () => {
   } catch (_) {}
 });
 
-window.addEventListener('pagehide', stopStream);
+// Keep live <video>/<img> cover box and HUD overlays aligned whenever stream dimensions or stage size change
+els.videoEl.addEventListener('loadedmetadata', () => {
+  layoutStageMedia();
+  if (state.stream) {
+    const dims = els.videoEl.videoWidth && els.videoEl.videoHeight ? ` (${els.videoEl.videoWidth}×${els.videoEl.videoHeight})` : '';
+    setStatus('live', `Live ${state.facingMode === 'user' ? 'front' : 'rear'} lens${dims}`);
+  }
+});
+els.videoEl.addEventListener('resize', layoutStageMedia);
+window.addEventListener('resize', layoutStageMedia);
+window.addEventListener('orientationchange', () => setTimeout(layoutStageMedia, 80));
+if (typeof ResizeObserver !== 'undefined') {
+  new ResizeObserver(() => layoutStageMedia()).observe(els.stage);
+}
+
+window.addEventListener('pagehide', () => {
+  stopGeoWatch();
+  stopStream();
+});
 
 // Auto-bootstrap when running inside the native LensProLiDAR iOS app
 if (vision.isNativeBridge) {
@@ -1575,6 +1828,7 @@ if (vision.isNativeBridge) {
   els.btnShutter.disabled = false;
   els.btnTorch.classList.remove('hidden');
   setStatus('live', 'Native iPhone ARKit + Hardware LiDAR Active');
+  startGeoWatch();
 }
 
 renderCapabilitiesInspector();
